@@ -217,6 +217,29 @@ El endpoint de disponibilidad permite determinar si la aplicación está
 en condiciones de atender solicitudes, y no solamente si el proceso
 se encuentra en ejecución.
 
+
+## API HTTP de consulta
+
+La API permite consultar los hogares autorizados, sus espacios,
+dispositivos, capacidades y mediciones históricas.
+
+Los endpoints de consulta requieren una sesión autenticada y el permiso
+`VIEW_HOME` sobre el hogar solicitado.
+
+La implementación incluye:
+
+- `GET /api/homes`
+- `GET /api/homes/:homeId/spaces`
+- `GET /api/homes/:homeId/devices`
+- `GET /api/homes/:homeId/measurements`
+
+Los recursos se consultan desde PostgreSQL. Las mediciones admiten
+filtros temporales y un límite configurable de resultados.
+
+Consultar [docs/http-read-api.md](docs/http-read-api.md) para conocer
+los contratos completos, parámetros, respuestas, reglas de autorización
+y ejemplos de uso.
+
 ## Pruebas y verificaciones
 
 El comando de pruebas predeterminado ejecuta la suite local de verificación:
@@ -242,6 +265,11 @@ Existen scripts adicionales para verificar la ingesta de telemetría:
     DATABASE_NAME=homelab_migration_test npm run telemetry:verify-ingestion
 
     DATABASE_NAME=homelab_migration_test npm run telemetry:verify-mqtt
+
+Verificar los endpoints HTTP de consulta de hogares, espacios,
+dispositivos, capacidades y mediciones:
+
+    DATABASE_NAME=homelab_migration_test npm run home:verify-read-http
 
 Estas pruebas requieren que exista una base de datos exclusiva para
 pruebas y que tenga aplicadas las migraciones correspondientes.

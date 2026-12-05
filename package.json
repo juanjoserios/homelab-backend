@@ -1,7 +1,7 @@
 {
   "name": "homelab-backend",
   "version": "1.0.0",
-  "description": "Backend de la plataforma de domótica HomeLab",
+  "description": "Backend de la plataforma de dom\u00f3tica HomeLab",
   "main": "dist/server.js",
   "scripts": {
     "test": "npm run auth:verify-service && npm run auth:verify-http && npm run authorization:verify && npm run mqtt:verify-contract",
@@ -29,7 +29,8 @@
     "telemetry:verify-ingestion": "tsx src/scripts/verify-device-telemetry-ingestion.ts",
     "telemetry:verify-mqtt": "tsx src/scripts/verify-device-telemetry-mqtt.ts",
     "telemetry:verify-persistent-session": "tsx src/scripts/verify-device-telemetry-persistent-session.ts",
-    "telemetry:verify-broker-restart": "tsx src/scripts/verify-device-telemetry-persistent-session.ts"
+    "telemetry:verify-broker-restart": "tsx src/scripts/verify-device-telemetry-persistent-session.ts",
+    "home:verify-read-http": "tsx src/scripts/verify-home-read-http.ts"
   },
   "keywords": [],
   "author": "",

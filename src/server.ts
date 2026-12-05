@@ -41,6 +41,18 @@ import {
 import {
   registerHomeHttpRoutes,
 } from "./presentation/http/home-routes.js";
+
+import {
+  HomeReadService,
+} from "./application/homes/home-read-service.js";
+
+import {
+  PostgresHomeReadRepository,
+} from "./infrastructure/database/postgres-home-read-repository.js";
+
+import {
+  registerHomeReadRoutes,
+} from "./presentation/http/home-read-routes.js";
 import { db, pool } from "./database/client.js";
 
 import {
@@ -121,6 +133,18 @@ registerAuthHttpPlugins(app, {
 registerHomeHttpRoutes(app, {
   authorization: homeAuthorizationService,
   requireSession: authenticationGuards.requireSession,
+});
+
+
+const homeReadService = new HomeReadService(
+  new PostgresHomeReadRepository(db),
+);
+
+registerHomeReadRoutes(app, {
+  service: homeReadService,
+  requireSession: authenticationGuards.requireSession,
+  requireViewHome:
+    authenticationGuards.requireHomePermission("VIEW_HOME"),
 });
 
 const credentialRepository =
