@@ -1,0 +1,2 @@
+ALTER TABLE "device_credentials" DROP CONSTRAINT "device_credentials_provisioning_status_ck";--> statement-breakpoint
+ALTER TABLE "device_credentials" ADD CONSTRAINT "device_credentials_provisioning_status_ck" CHECK ("device_credentials"."provisioning_status" IN ('PENDING', 'ACTIVE', 'REVOKING', 'FAILED', 'REVOKED'));

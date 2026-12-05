@@ -1,0 +1,2 @@
+ALTER TABLE "device_telemetry_messages" ADD COLUMN "payload_hash" varchar(64) NOT NULL;--> statement-breakpoint
+ALTER TABLE "device_telemetry_messages" ADD CONSTRAINT "device_telemetry_messages_payload_hash_ck" CHECK (length("device_telemetry_messages"."payload_hash") = 64);
