@@ -30,7 +30,10 @@
     "telemetry:verify-mqtt": "tsx src/scripts/verify-device-telemetry-mqtt.ts",
     "telemetry:verify-persistent-session": "tsx src/scripts/verify-device-telemetry-persistent-session.ts",
     "telemetry:verify-broker-restart": "tsx src/scripts/verify-device-telemetry-persistent-session.ts",
-    "home:verify-read-http": "tsx src/scripts/verify-home-read-http.ts"
+    "home:verify-read-http": "tsx src/scripts/verify-home-read-http.ts",
+    "device:provision-ctrl-hl01": "tsx src/scripts/provision-ctrl-hl01.ts",
+    "device:run-ctrl-hl01": "tsx src/scripts/run-ctrl-hl01-mqtt-bridge.ts",
+    "device:verify-startup-config": "tsx src/scripts/verify-device-startup-config.ts"
   },
   "keywords": [],
   "author": "",

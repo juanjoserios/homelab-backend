@@ -20,14 +20,20 @@ embebido.
 - Aprovisionamiento, revocación y reconciliación de credenciales.
 - Persistencia en PostgreSQL mediante Drizzle ORM.
 - Recepción de telemetría de dispositivos mediante MQTT QoS 1.
+- Bridge MQTT CTRL-HL01 para recibir comandos y publicar resultados.
+- Comunicación del bridge con el simulador nativo C mediante JSONL.
+- Restauración del acumulado energético desde PostgreSQL.
 - Protocolos de payload de telemetría v1 y v2.
 - Procesamiento idempotente de telemetría para el protocolo v2.
 - Métricas de conectividad y telemetría de dispositivos.
 - Endpoints de salud y disponibilidad del servicio.
 - Scripts de verificación operativa.
 
-La distribución y ejecución de comandos hacia los controladores, así como
-el procesamiento de sus resultados, todavía no están implementados.
+La distribución MQTT de comandos hacia el simulador nativo CTRL-HL01
+y la publicación de sus resultados están implementadas y verificadas.
+
+La API HTTP para solicitar comandos y su integración con el ciclo de vida
+persistente de `commands` y `command_events` todavía están pendientes.
 
 La estructura exacta de los mensajes MQTT, la jerarquía de topics y el
 estado de implementación se encuentran documentados en
@@ -172,7 +178,7 @@ Los archivos de migración se encuentran en:
 
     src/database/migrations/
 
-Actualmente, el proyecto contiene las migraciones `0000` a `0007`.
+Actualmente, el proyecto contiene las migraciones `0000` a `0008`.
 
 El catálogo inicial de capacidades puede cargarse mediante:
 
@@ -295,25 +301,49 @@ integración con PostgreSQL y el broker MQTT.
 
 ## Integración MQTT
 
-El backend utiliza actualmente MQTT 3.1.1.
+El backend utiliza MQTT 3.1.1.
 
-El consumidor de telemetría se suscribe al siguiente topic:
+La recepción de telemetría utiliza:
 
     homelab/v1/devices/+/telemetry
 
-Los payloads de telemetría admiten las versiones de protocolo 1 y 2.
-El protocolo v2 requiere un `messageId` UUID y proporciona idempotencia
-a nivel de mensaje mediante un hash SHA-256 calculado sobre los bytes
-originales del payload MQTT.
+El bridge CTRL-HL01 utiliza:
 
-El backend utiliza una sesión MQTT persistente para la recepción de
-telemetría. La conexión del provisionador utiliza una sesión limpia
-independiente.
+    homelab/v1/devices/{deviceId}/commands
+    homelab/v1/devices/{deviceId}/command-results
 
-El contrato completo, incluyendo validaciones, tratamiento de mensajes
-duplicados, reintentos y estado de implementación, se encuentra en:
+El bridge se ejecuta como un proceso independiente:
 
-[docs/mqtt-contract.md](docs/mqtt-contract.md).
+    npm run device:run-ctrl-hl01
+
+En el entorno aislado de pruebas:
+
+    DATABASE_NAME=homelab_test NODE_ENV=test npm run device:run-ctrl-hl01
+
+El proceso recupera el acumulado energético desde la base seleccionada,
+inicia el simulador C y habilita la recepción de comandos después de
+confirmar la restauración.
+
+Por defecto utiliza el simulador nativo Linux CTRL-HL01. Para pruebas
+controladas puede seleccionarse otro ejecutable mediante
+`CTRL_HL01_SIMULATOR_PATH`.
+
+Los comandos soportados son:
+
+- `SET_TARGET_TEMPERATURE`.
+- `SET_THERMOSTAT_MODE`.
+- `SET_RELAY`.
+
+Los comandos se transportan al núcleo C mediante JSONL. Los resultados
+`ACKNOWLEDGED` y `FAILED` se publican mediante MQTT QoS 1.
+
+La API HTTP para solicitar comandos y la persistencia del ciclo de vida
+de sus resultados continúan pendientes.
+
+Documentación:
+
+- [Contrato MQTT](docs/mqtt-contract.md).
+- [Arquitectura y operación del bridge CTRL-HL01](docs/ctrl-hl01-mqtt-bridge.md).
 
 ### Seguridad del transporte MQTT
 
@@ -341,21 +371,21 @@ claves privadas ni ningún otro material secreto.
 
 ## Límites de la implementación actual
 
-El backend actualmente recibe y persiste telemetría de dispositivos.
+La integración de comandos MQTT está implementada en el bridge CTRL-HL01,
+pero todavía no dispone de una API HTTP de negocio ni de integración
+persistente del ciclo de vida de comandos.
 
-Las siguientes capacidades todavía no forman parte del contrato MQTT
-implementado en el backend:
+Continúan pendientes:
 
-- Distribución y ejecución de comandos hacia los dispositivos.
-- Confirmación de ejecución de comandos.
-- Procesamiento de resultados de comandos.
+- API HTTP autenticada y autorizada para solicitar comandos.
+- Coordinación de estados de `commands` con los resultados MQTT.
+- Persistencia transaccional de eventos en `command_events`.
+- Reconciliación de comandos pendientes después de reinicios.
 - Mensajes de disponibilidad y Last Will and Testament.
-- Mensajes de estado reportado por los controladores.
-- Integración completa del ciclo de vida de comandos.
-- Identificadores de arranque (`bootId`) y secuencias de telemetría
-  por cada arranque del dispositivo.
+- Canal independiente de estado reportado.
+- Identificadores de arranque (`bootId`) y secuencias de telemetría.
 
-El Thermostat Core embebido sigue siendo responsable de:
+Thermostat Core continúa siendo responsable de:
 
 - Validación de sensores.
 - Modos de funcionamiento AUTO y MANUAL.
@@ -364,8 +394,9 @@ El Thermostat Core embebido sigue siendo responsable de:
 - Detección y reporte de fallas.
 - Decisiones finales de activación de relés físicos.
 
-El gateway ESP32 y el backend no deben activar de manera independiente
-los relés físicos.
+Las pruebas de esta etapa utilizan el simulador nativo Linux. No constituyen
+una validación del hardware STM32, del gateway ESP32 ni de relés físicos.
 
-Consultar [docs/mqtt-contract.md](docs/mqtt-contract.md) para conocer
-el estado detallado de implementación del protocolo.
+Consultar [docs/mqtt-contract.md](docs/mqtt-contract.md) y
+[docs/ctrl-hl01-mqtt-bridge.md](docs/ctrl-hl01-mqtt-bridge.md) para conocer
+el alcance y las limitaciones vigentes.

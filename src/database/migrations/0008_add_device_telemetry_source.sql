@@ -1,0 +1,2 @@
+ALTER TABLE "devices" ADD COLUMN "telemetry_source" varchar(20) DEFAULT 'PHYSICAL' NOT NULL;--> statement-breakpoint
+ALTER TABLE "devices" ADD CONSTRAINT "devices_telemetry_source_ck" CHECK ("devices"."telemetry_source" IN ('SIMULATED', 'PHYSICAL'));

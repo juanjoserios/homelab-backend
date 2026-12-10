@@ -7,9 +7,13 @@ export const DEVICE_MQTT_ROOT = "homelab/v1/devices";
 export const DEVICE_TELEMETRY_TOPIC_FILTER =
   `${DEVICE_MQTT_ROOT}/+/telemetry`;
 
+export const DEVICE_COMMAND_RESULTS_TOPIC_FILTER =
+  `${DEVICE_MQTT_ROOT}/+/command-results`;
+
 export type DeviceMqttChannel =
   | "telemetry"
-  | "commands";
+  | "commands"
+  | "command-results";
 
 const validateDeviceId = (deviceId: string): string => {
   return deviceIdSchema.parse(deviceId);
@@ -27,6 +31,12 @@ export const deviceCommandsTopic = (
   return `${DEVICE_MQTT_ROOT}/${validateDeviceId(deviceId)}/commands`;
 };
 
+export const deviceCommandResultsTopic = (
+  deviceId: string,
+): string => {
+  return `${DEVICE_MQTT_ROOT}/${validateDeviceId(deviceId)}/command-results`;
+};
+
 export const deviceTopicFor = (
   deviceId: string,
   channel: DeviceMqttChannel,
@@ -37,6 +47,9 @@ export const deviceTopicFor = (
 
     case "commands":
       return deviceCommandsTopic(deviceId);
+
+    case "command-results":
+      return deviceCommandResultsTopic(deviceId);
   }
 };
 
@@ -45,6 +58,26 @@ export const parseDeviceTelemetryTopic = (
 ): string | null => {
   const prefix = `${DEVICE_MQTT_ROOT}/`;
   const suffix = "/telemetry";
+
+  if (!topic.startsWith(prefix) || !topic.endsWith(suffix)) {
+    return null;
+  }
+
+  const deviceId = topic.slice(
+    prefix.length,
+    -suffix.length,
+  );
+
+  const parsed = deviceIdSchema.safeParse(deviceId);
+
+  return parsed.success ? parsed.data : null;
+};
+
+export const parseDeviceCommandResultsTopic = (
+  topic: string,
+): string | null => {
+  const prefix = `${DEVICE_MQTT_ROOT}/`;
+  const suffix = "/command-results";
 
   if (!topic.startsWith(prefix) || !topic.endsWith(suffix)) {
     return null;

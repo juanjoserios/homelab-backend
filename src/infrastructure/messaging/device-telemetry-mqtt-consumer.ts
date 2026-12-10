@@ -4,6 +4,10 @@ import type { FastifyBaseLogger } from "fastify";
 import type { MqttClient } from "mqtt";
 
 import {
+  DeviceMqttMessageDispatcher,
+} from "./device-mqtt-message-dispatcher.js";
+
+import {
   DeviceTelemetryIngestionError,
   DeviceTelemetryIngestionService,
 } from "../../application/devices/device-telemetry-ingestion-service.js";
@@ -38,9 +42,8 @@ export class DeviceTelemetryMqttConsumer {
   private started = false;
   private subscribed = false;
 
-  private originalHandleMessage:
-    | MqttClient["handleMessage"]
-    | undefined;
+  private readonly dispatcher: DeviceMqttMessageDispatcher;
+  private unregisterHandler: (() => void) | undefined;
 
   private inFlight: Promise<void> = Promise.resolve();
 
@@ -57,7 +60,11 @@ export class DeviceTelemetryMqttConsumer {
     private readonly ingestion: DeviceTelemetryIngestionService,
     private readonly logger: FastifyBaseLogger,
     private readonly connectOnStart = false,
-  ) {}
+    dispatcher?: DeviceMqttMessageDispatcher,
+  ) {
+    this.dispatcher =
+      dispatcher ?? new DeviceMqttMessageDispatcher(client);
+  }
 
   isSubscribed(): boolean {
     return this.started && this.subscribed;
@@ -73,41 +80,38 @@ export class DeviceTelemetryMqttConsumer {
     }
 
     this.started = true;
-    this.originalHandleMessage = this.client.handleMessage;
 
-    this.client.handleMessage = (packet, callback): void => {
-      if (!this.started) {
-        callback();
-        return;
-      }
+    this.unregisterHandler = this.dispatcher.register(
+      DEVICE_TELEMETRY_TOPIC_FILTER,
+      async (topic, payload) => {
+        if (!this.started) {
+          return;
+        }
 
-      this.metrics.receivedMessages += 1;
+        this.metrics.receivedMessages += 1;
 
-      const processing = this.processWithRetry(
-        packet.topic,
-        Buffer.from(packet.payload),
-      );
+        const processing = this.processWithRetry(topic, payload);
+        this.inFlight = processing.catch(() => undefined);
 
-      this.inFlight = processing.catch(() => undefined);
-
-      void processing.then(
-        () => callback(),
-        (error: unknown) => {
+        try {
+          await processing;
+        } catch (error) {
           const normalized = toError(error);
 
           this.logger.error(
             {
               err: normalized,
-              topic: packet.topic,
-              messageId: packet.messageId,
+              topic,
             },
             "Device telemetry processing failed after retries",
           );
 
-          callback(normalized);
-        },
-      );
-    };
+          throw normalized;
+        }
+      },
+    );
+
+    this.dispatcher.start();
 
     try {
       const connectionPromise = this.waitForConnection();
@@ -144,7 +148,12 @@ export class DeviceTelemetryMqttConsumer {
       );
     } catch (error) {
       this.started = false;
-      this.restoreMessageHandler();
+      this.subscribed = false;
+
+      this.unregisterHandler?.();
+      this.unregisterHandler = undefined;
+
+      await this.dispatcher.stop();
       throw error;
     }
   }
@@ -154,24 +163,17 @@ export class DeviceTelemetryMqttConsumer {
       return;
     }
 
-    // The MQTT connection must be closed before stop() is called.
-    // We deliberately preserve the broker-side subscription so that
-    // the persistent MQTT session can resume on the next startup.
     await this.inFlight;
 
     this.started = false;
     this.subscribed = false;
 
-    this.restoreMessageHandler();
+    this.unregisterHandler?.();
+    this.unregisterHandler = undefined;
+
+    await this.dispatcher.stop();
 
     this.logger.info("Device telemetry consumer stopped");
-  }
-
-  private restoreMessageHandler(): void {
-    if (this.originalHandleMessage) {
-      this.client.handleMessage = this.originalHandleMessage;
-      this.originalHandleMessage = undefined;
-    }
   }
 
   private async waitForConnection(): Promise<void> {

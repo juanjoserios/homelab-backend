@@ -67,3 +67,40 @@ export type DeviceTelemetryMessage =
 
 export type DeviceCommandMessage =
   z.infer<typeof deviceCommandMessageSchema>;
+
+
+export const deviceCommandResultSchema = z.object({
+  protocolVersion: z.literal(1),
+  commandId: z.string().uuid(),
+  deviceId: z.string().uuid(),
+  status: z.enum(["ACKNOWLEDGED", "FAILED"]),
+  capabilityCode: z.string().trim().min(1).max(50).nullable(),
+  reportedValue: jsonValueSchema,
+  errorCode: z.string().trim().min(1).max(80).nullable(),
+  completedAt: z.string().datetime({ offset: true }),
+}).strict().superRefine((result, context) => {
+  if (
+    result.status === "ACKNOWLEDGED" &&
+    result.errorCode !== null
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "An acknowledged command cannot contain an error code.",
+      path: ["errorCode"],
+    });
+  }
+
+  if (
+    result.status === "FAILED" &&
+    result.errorCode === null
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "A failed command must contain an error code.",
+      path: ["errorCode"],
+    });
+  }
+});
+
+export type DeviceCommandResultMessage =
+  z.infer<typeof deviceCommandResultSchema>;

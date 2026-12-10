@@ -5,12 +5,14 @@ import {
   DEVICE_MQTT_ROOT,
   DEVICE_TELEMETRY_TOPIC_FILTER,
   deviceCommandsTopic,
+  deviceCommandResultsTopic,
   deviceTelemetryTopic,
   deviceTopicFor,
 } from "../messaging/mqtt/device-topics.js";
 
 import {
   deviceCommandMessageSchema,
+  deviceCommandResultSchema,
   deviceTelemetryMessageSchema,
 } from "../messaging/mqtt/device-mqtt-schemas.js";
 
@@ -25,6 +27,9 @@ const run = (): void => {
   const commandsTopic =
     deviceCommandsTopic(deviceId);
 
+  const commandResultsTopic =
+    deviceCommandResultsTopic(deviceId);
+
   assert.equal(
     telemetryTopic,
     `${DEVICE_MQTT_ROOT}/${deviceId}/telemetry`,
@@ -33,6 +38,11 @@ const run = (): void => {
   assert.equal(
     commandsTopic,
     `${DEVICE_MQTT_ROOT}/${deviceId}/commands`,
+  );
+
+  assert.equal(
+    commandResultsTopic,
+    `${DEVICE_MQTT_ROOT}/${deviceId}/command-results`,
   );
 
   assert.equal(
@@ -46,11 +56,16 @@ const run = (): void => {
   );
 
   assert.equal(
+    deviceTopicFor(deviceId, "command-results"),
+    commandResultsTopic,
+  );
+
+  assert.equal(
     DEVICE_TELEMETRY_TOPIC_FILTER,
     `${DEVICE_MQTT_ROOT}/+/telemetry`,
   );
 
-  console.log("[PASS] Device topic construction.");
+  console.log("[PASS] Device telemetry, commands, and command-results topic construction.");
   console.log("[PASS] Backend telemetry subscription filter.");
 
   assert.throws(
@@ -61,7 +76,11 @@ const run = (): void => {
     () => deviceCommandsTopic("not-a-uuid"),
   );
 
-  console.log("[PASS] Invalid device identifiers rejected.");
+  assert.throws(
+    () => deviceCommandResultsTopic("not-a-uuid"),
+  );
+
+  console.log("[PASS] Invalid device identifiers rejected for all topics.");
 
   const telemetry = {
     protocolVersion: 1,
@@ -208,6 +227,89 @@ const run = (): void => {
   );
 
   console.log("[PASS] Invalid command messages rejected.");
+
+  const commandResult = {
+    protocolVersion: 1,
+    commandId: command.commandId,
+    deviceId,
+    status: "ACKNOWLEDGED",
+    capabilityCode: "RELAY_OUTPUT",
+    reportedValue: true,
+    errorCode: null,
+    completedAt: new Date().toISOString(),
+  };
+
+  const parsedCommandResult =
+    deviceCommandResultSchema.parse(commandResult);
+
+  assert.equal(parsedCommandResult.commandId, command.commandId);
+  assert.equal(parsedCommandResult.deviceId, deviceId);
+  assert.equal(parsedCommandResult.status, "ACKNOWLEDGED");
+  assert.equal(parsedCommandResult.capabilityCode, "RELAY_OUTPUT");
+  assert.equal(parsedCommandResult.reportedValue, true);
+  assert.equal(parsedCommandResult.errorCode, null);
+
+  console.log("[PASS] ACKNOWLEDGED command result accepted.");
+
+  const failedCommandResult = {
+    ...commandResult,
+    status: "FAILED",
+    reportedValue: false,
+    errorCode: "MODE_REQUIRED",
+  };
+
+  const parsedFailedResult =
+    deviceCommandResultSchema.parse(failedCommandResult);
+
+  assert.equal(parsedFailedResult.status, "FAILED");
+  assert.equal(parsedFailedResult.errorCode, "MODE_REQUIRED");
+  assert.equal(parsedFailedResult.reportedValue, false);
+
+  console.log("[PASS] FAILED command result accepted.");
+
+  assert.equal(
+    deviceCommandResultSchema.safeParse({
+      ...commandResult,
+      commandId: "invalid-command-id",
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    deviceCommandResultSchema.safeParse({
+      ...commandResult,
+      status: "PENDING",
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    deviceCommandResultSchema.safeParse({
+      ...commandResult,
+      status: "ACKNOWLEDGED",
+      errorCode: "UNEXPECTED_ERROR",
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    deviceCommandResultSchema.safeParse({
+      ...commandResult,
+      status: "FAILED",
+      errorCode: null,
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    deviceCommandResultSchema.safeParse({
+      ...commandResult,
+      unexpectedField: true,
+    }).success,
+    false,
+  );
+
+  console.log("[PASS] Invalid and inconsistent command results rejected.");
 
   console.log("===== ALL DEVICE MQTT CONTRACT CHECKS PASSED =====");
 };

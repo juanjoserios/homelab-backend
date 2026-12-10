@@ -147,8 +147,8 @@ const createFixtures = async (): Promise<void> => {
 
   await pool.query(
     `INSERT INTO devices
-       (id, home_id, current_space_id, device_key, name, status)
-     VALUES ($1, $2, $3, $4, $5, 'OFFLINE')`,
+       (id, home_id, current_space_id, device_key, name, status, telemetry_source)
+     VALUES ($1, $2, $3, $4, $5, 'OFFLINE', 'SIMULATED')`,
     [
       deviceId,
       homeId,
@@ -163,7 +163,11 @@ const createFixtures = async (): Promise<void> => {
        (home_id, device_id, capability_type_code, instance_key)
      VALUES
        ($1, $2, 'TEMPERATURE', 'default'),
-       ($1, $2, 'HUMIDITY', 'default')`,
+       ($1, $2, 'HUMIDITY', 'default'),
+       ($1, $2, 'TEMPERATURE_VALID', 'default'),
+       ($1, $2, 'HUMIDITY_VALID', 'default'),
+       ($1, $2, 'SENSOR_COMMUNICATION_AVAILABLE', 'default'),
+       ($1, $2, 'ACTUATOR_FAULT', 'default')`,
     [homeId, deviceId],
   );
 
@@ -409,7 +413,7 @@ const run = async (): Promise<void> => {
     assert.ok(
       persisted.rows.every(
         (row) =>
-          row.source === "PHYSICAL" &&
+          row.source === "SIMULATED" &&
           row.quality === "VALID",
       ),
     );
@@ -426,6 +430,22 @@ const run = async (): Promise<void> => {
         {
           capabilityCode: "TEMPERATURE",
           value: 22.25,
+        },
+        {
+          capabilityCode: "TEMPERATURE_VALID",
+          value: true,
+        },
+        {
+          capabilityCode: "HUMIDITY_VALID",
+          value: false,
+        },
+        {
+          capabilityCode: "SENSOR_COMMUNICATION_AVAILABLE",
+          value: true,
+        },
+        {
+          capabilityCode: "ACTUATOR_FAULT",
+          value: false,
         },
       ],
     });
@@ -445,9 +465,11 @@ const run = async (): Promise<void> => {
       "first v2 telemetry persistence",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 7);
 
-    console.log("[PASS] MQTT protocol v2 message persisted.");
+    console.log(
+      "[PASS] MQTT v2 persisted temperature and independent validity states.",
+    );
 
     const duplicateBaseline = consumer.getMetrics().duplicateMessages;
 
@@ -464,7 +486,7 @@ const run = async (): Promise<void> => {
       "duplicate v2 telemetry detection",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 7);
 
     console.log("[PASS] Identical MQTT v2 retransmission ignored.");
 
@@ -481,6 +503,10 @@ const run = async (): Promise<void> => {
             capabilityCode: "TEMPERATURE",
             value: 99,
           },
+          {
+            capabilityCode: "TEMPERATURE_VALID",
+            value: true,
+          },
         ],
       }),
       { qos: 1 },
@@ -493,7 +519,7 @@ const run = async (): Promise<void> => {
       "v2 messageId conflict rejection",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 7);
 
     const v2Receipts = await pool.query<{
       message_id: string;
@@ -507,10 +533,181 @@ const run = async (): Promise<void> => {
 
     assert.equal(v2Receipts.rowCount, 1);
     assert.equal(v2Receipts.rows[0]?.message_id, v2MessageId);
-    assert.equal(v2Receipts.rows[0]?.measurement_count, 1);
+    assert.equal(v2Receipts.rows[0]?.measurement_count, 5);
 
     console.log("[PASS] Reused MQTT v2 messageId with changed payload rejected.");
-    console.log("[PASS] Exactly one v2 receipt and measurement persisted.");
+    console.log("[PASS] Exactly one v2 receipt persisted with five measurements.");
+
+    // Temperatura inválida y humedad válida:
+    // no debe aparecer una nueva lectura numérica de temperatura.
+    const humidityOnlyMessageId = randomUUID();
+
+    const humidityOnlyPayload = JSON.stringify({
+      protocolVersion: 2,
+      messageId: humidityOnlyMessageId,
+      deviceId,
+      measurements: [
+        {
+          capabilityCode: "HUMIDITY",
+          value: 49,
+        },
+        {
+          capabilityCode: "TEMPERATURE_VALID",
+          value: false,
+        },
+        {
+          capabilityCode: "HUMIDITY_VALID",
+          value: true,
+        },
+        {
+          capabilityCode: "SENSOR_COMMUNICATION_AVAILABLE",
+          value: true,
+        },
+        {
+          capabilityCode: "ACTUATOR_FAULT",
+          value: false,
+        },
+      ],
+    });
+
+    const humidityPersistedBaseline =
+      consumer.getMetrics().persistedMessages;
+
+    await deviceClient.publishAsync(
+      topic,
+      humidityOnlyPayload,
+      { qos: 1 },
+    );
+
+    await waitUntil(
+      () =>
+        consumer!.getMetrics().persistedMessages ===
+        humidityPersistedBaseline + 1,
+      "humidity-only telemetry persistence",
+    );
+
+    assert.equal(await countMeasurements(), 12);
+
+    const independentMeasurements = await pool.query<{
+      capability_code: string;
+      count: string;
+    }>(
+      `SELECT
+         ct.code AS capability_code,
+         COUNT(*)::text AS count
+       FROM measurements m
+       INNER JOIN device_capabilities dc
+         ON dc.home_id = m.home_id
+        AND dc.id = m.capability_id
+       INNER JOIN capability_types ct
+         ON ct.code = dc.capability_type_code
+       WHERE m.home_id = $1
+         AND ct.code IN ('TEMPERATURE', 'HUMIDITY')
+       GROUP BY ct.code`,
+      [homeId],
+    );
+
+    const independentCounts = new Map(
+      independentMeasurements.rows.map((row) => [
+        row.capability_code,
+        Number(row.count),
+      ]),
+    );
+
+    assert.equal(independentCounts.get("TEMPERATURE"), 2);
+    assert.equal(independentCounts.get("HUMIDITY"), 2);
+
+    console.log(
+      "[PASS] Invalid temperature omitted while valid humidity was persisted.",
+    );
+
+    // Sin comunicación: ambas mediciones son inválidas.
+    // Solo se persisten los cuatro estados booleanos.
+    const communicationFailureMessageId = randomUUID();
+
+    const communicationFailurePayload = JSON.stringify({
+      protocolVersion: 2,
+      messageId: communicationFailureMessageId,
+      deviceId,
+      measurements: [
+        {
+          capabilityCode: "TEMPERATURE_VALID",
+          value: false,
+        },
+        {
+          capabilityCode: "HUMIDITY_VALID",
+          value: false,
+        },
+        {
+          capabilityCode: "SENSOR_COMMUNICATION_AVAILABLE",
+          value: false,
+        },
+        {
+          capabilityCode: "ACTUATOR_FAULT",
+          value: true,
+        },
+      ],
+    });
+
+    const communicationPersistedBaseline =
+      consumer.getMetrics().persistedMessages;
+
+    await deviceClient.publishAsync(
+      topic,
+      communicationFailurePayload,
+      { qos: 1 },
+    );
+
+    await waitUntil(
+      () =>
+        consumer!.getMetrics().persistedMessages ===
+        communicationPersistedBaseline + 1,
+      "sensor communication failure telemetry persistence",
+    );
+
+    assert.equal(await countMeasurements(), 16);
+
+    const finalEnvironmentalStates = await pool.query<{
+      code: string;
+      reported_value: unknown;
+    }>(
+      `SELECT
+         ct.code,
+         dcs.reported_value
+       FROM device_capability_states dcs
+       INNER JOIN device_capabilities dc
+         ON dc.home_id = dcs.home_id
+        AND dc.id = dcs.capability_id
+       INNER JOIN capability_types ct
+         ON ct.code = dc.capability_type_code
+       WHERE dcs.home_id = $1
+         AND ct.code IN (
+           'TEMPERATURE_VALID',
+           'HUMIDITY_VALID',
+           'SENSOR_COMMUNICATION_AVAILABLE',
+           'ACTUATOR_FAULT'
+         )`,
+      [homeId],
+    );
+
+    const finalStateMap = new Map(
+      finalEnvironmentalStates.rows.map((row) => [
+        row.code,
+        row.reported_value,
+      ]),
+    );
+
+    assert.equal(finalStateMap.get("TEMPERATURE_VALID"), false);
+    assert.equal(finalStateMap.get("HUMIDITY_VALID"), false);
+    assert.equal(finalStateMap.get("SENSOR_COMMUNICATION_AVAILABLE"), false);
+    assert.equal(finalStateMap.get("ACTUATOR_FAULT"), true);
+
+    console.log(
+      "[PASS] Communication failure persisted without false numeric readings.",
+    );
+    console.log(
+      "[PASS] Independent environmental and actuator states updated correctly.",
+    );
 
     const mismatchBaseline = consumer.getMetrics().rejectedMessages;
 
@@ -536,7 +733,7 @@ const run = async (): Promise<void> => {
       "device ID mismatch rejection",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 16);
 
     console.log("[PASS] Payload device ID mismatch rejected.");
 
@@ -555,7 +752,7 @@ const run = async (): Promise<void> => {
       "malformed JSON rejection",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 16);
 
     console.log("[PASS] Malformed JSON rejected.");
 
@@ -583,7 +780,7 @@ const run = async (): Promise<void> => {
       "unconfigured capability rejection",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 16);
 
     console.log("[PASS] Unconfigured capability rejected.");
 
@@ -611,7 +808,7 @@ const run = async (): Promise<void> => {
       "measurement type mismatch rejection",
     );
 
-    assert.equal(await countMeasurements(), 3);
+    assert.equal(await countMeasurements(), 16);
 
     console.log("[PASS] Capability value type mismatch rejected.");
 
@@ -619,7 +816,7 @@ const run = async (): Promise<void> => {
 
     assert.equal(
       finalMetrics.persistedMessages,
-      baselineMetrics.persistedMessages + 2,
+      baselineMetrics.persistedMessages + 4,
     );
 
     assert.equal(
@@ -634,7 +831,7 @@ const run = async (): Promise<void> => {
 
     assert.equal(
       finalMetrics.receivedMessages,
-      baselineMetrics.receivedMessages + 8,
+      baselineMetrics.receivedMessages + 10,
     );
 
     console.log("[METRICS]", finalMetrics);

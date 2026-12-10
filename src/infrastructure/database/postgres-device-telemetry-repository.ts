@@ -132,6 +132,7 @@ export class PostgresDeviceTelemetryRepository
           id: devices.id,
           homeId: devices.homeId,
           currentSpaceId: devices.currentSpaceId,
+          telemetrySource: devices.telemetrySource,
         })
         .from(devices)
         .where(
@@ -302,7 +303,7 @@ export class PostgresDeviceTelemetryRepository
             valueJson: item.columns.valueJson,
             measuredAt: input.measuredAt,
             receivedAt: input.receivedAt,
-            source: "PHYSICAL",
+            source: device.telemetrySource,
             quality: "VALID",
           });
 

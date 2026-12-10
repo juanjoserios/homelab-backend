@@ -33,6 +33,9 @@ import {
 const FRONTEND_ORIGIN = "http://localhost:5173";
 const SESSION_COOKIE = "homelab_session";
 const CSRF_COOKIE = "homelab_csrf";
+const PRODUCTION_SESSION_COOKIE = "__Host-homelab_session";
+const PRODUCTION_CSRF_COOKIE = "__Host-homelab_csrf";
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 const TEST_PASSWORD = "HomeLab-HTTP-Test-2026!";
 
@@ -144,7 +147,7 @@ interface TestContext {
   sessions: MemorySessionRepository;
 }
 
-const createTestContext = async (): Promise<TestContext> => {
+const createTestContext = async (production = false): Promise<TestContext> => {
   const sessions = new MemorySessionRepository(user);
 
   const authentication = new AuthenticationService(
@@ -163,7 +166,7 @@ const createTestContext = async (): Promise<TestContext> => {
   registerAuthHttpPlugins(app, {
     authentication,
     frontendOrigin: FRONTEND_ORIGIN,
-    production: false,
+    production,
   });
 
   await app.ready();
@@ -196,6 +199,50 @@ const extractCookie = (
   assert.ok(separator > 0, `Cookie ${cookieName} is malformed.`);
 
   return cookiePair!.slice(separator + 1);
+};
+
+const assertCookieConfiguration = (
+  header: string,
+  expected: {
+    production: boolean;
+    httpOnly: boolean;
+    expiresAt: string;
+  },
+): void => {
+  assert.match(header, /SameSite=Lax/i);
+  assert.match(header, /Path=\//i);
+  assert.match(
+    header,
+    new RegExp(`Max-Age=${SESSION_TTL_SECONDS}(?:;|$)`, "i"),
+  );
+  assert.doesNotMatch(header, /Domain=/i);
+
+  const expiresAttribute = header.match(/(?:^|;\s*)Expires=([^;]+)/i);
+  const expiresValue = expiresAttribute?.[1];
+
+  assert.ok(expiresValue, "Cookie Expires attribute is missing.");
+
+  const cookieExpiresAt = Date.parse(expiresValue);
+  const responseExpiresAt = Date.parse(expected.expiresAt);
+
+  assert.ok(Number.isFinite(cookieExpiresAt));
+  assert.ok(Number.isFinite(responseExpiresAt));
+  assert.ok(
+    Math.abs(cookieExpiresAt - responseExpiresAt) <= 1000,
+    "Cookie expiration must match the session expiration.",
+  );
+
+  if (expected.production) {
+    assert.match(header, /;\s*Secure(?:;|$)/i);
+  } else {
+    assert.doesNotMatch(header, /;\s*Secure(?:;|$)/i);
+  }
+
+  if (expected.httpOnly) {
+    assert.match(header, /;\s*HttpOnly(?:;|$)/i);
+  } else {
+    assert.doesNotMatch(header, /;\s*HttpOnly(?:;|$)/i);
+  }
 };
 
 const runHttpFlowChecks = async (): Promise<void> => {
@@ -329,6 +376,20 @@ const runHttpFlowChecks = async (): Promise<void> => {
     assert.match(csrfCookieHeader, /SameSite=Lax/i);
     assert.match(sessionCookieHeader, /Path=\//i);
 
+    assertCookieConfiguration(sessionCookieHeader, {
+      production: false,
+      httpOnly: true,
+      expiresAt: responseBody.expiresAt,
+    });
+
+    assertCookieConfiguration(csrfCookieHeader, {
+      production: false,
+      httpOnly: false,
+      expiresAt: responseBody.expiresAt,
+    });
+
+    console.log("[PASS] Development cookies have the expected security attributes.");
+    console.log("[PASS] Cookie Max-Age and Expires match the session expiration.");
     console.log("[PASS] Login sets separate session and CSRF cookies.");
     console.log("[PASS] Session cookie is HttpOnly; CSRF cookie is readable.");
 
@@ -432,6 +493,124 @@ const runHttpFlowChecks = async (): Promise<void> => {
   }
 };
 
+const runProductionCookieChecks = async (): Promise<void> => {
+  const { app } = await createTestContext(true);
+
+  try {
+    console.log("===== AUTH PRODUCTION COOKIE SECURITY =====");
+
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      headers: {
+        origin: FRONTEND_ORIGIN,
+      },
+      payload: {
+        email: user.email,
+        password: TEST_PASSWORD,
+      },
+    });
+
+    assert.equal(login.statusCode, 200);
+
+    const responseBody = login.json<{
+      expiresAt: string;
+    }>();
+
+    const setCookies = Array.isArray(login.headers["set-cookie"])
+      ? login.headers["set-cookie"]
+      : [login.headers["set-cookie"] ?? ""];
+
+    const sessionCookieHeader = setCookies.find((item) =>
+      item.startsWith(`${PRODUCTION_SESSION_COOKIE}=`),
+    );
+
+    const csrfCookieHeader = setCookies.find((item) =>
+      item.startsWith(`${PRODUCTION_CSRF_COOKIE}=`),
+    );
+
+    assert.ok(sessionCookieHeader);
+    assert.ok(csrfCookieHeader);
+
+    assertCookieConfiguration(sessionCookieHeader, {
+      production: true,
+      httpOnly: true,
+      expiresAt: responseBody.expiresAt,
+    });
+
+    assertCookieConfiguration(csrfCookieHeader, {
+      production: true,
+      httpOnly: false,
+      expiresAt: responseBody.expiresAt,
+    });
+
+    const sessionToken = extractCookie(
+      login.headers["set-cookie"],
+      PRODUCTION_SESSION_COOKIE,
+    );
+
+    const csrfToken = extractCookie(
+      login.headers["set-cookie"],
+      PRODUCTION_CSRF_COOKIE,
+    );
+
+    const cookieHeader =
+      `${PRODUCTION_SESSION_COOKIE}=${sessionToken}; ` +
+      `${PRODUCTION_CSRF_COOKIE}=${csrfToken}`;
+
+    const authenticatedSession = await app.inject({
+      method: "GET",
+      url: "/api/auth/session",
+      headers: {
+        cookie: cookieHeader,
+      },
+    });
+
+    assert.equal(authenticatedSession.statusCode, 200);
+
+    const logout = await app.inject({
+      method: "POST",
+      url: "/api/auth/logout",
+      headers: {
+        origin: FRONTEND_ORIGIN,
+        cookie: cookieHeader,
+        "x-csrf-token": csrfToken,
+      },
+    });
+
+    assert.equal(logout.statusCode, 204);
+
+    const clearedCookies = Array.isArray(logout.headers["set-cookie"])
+      ? logout.headers["set-cookie"]
+      : [logout.headers["set-cookie"] ?? ""];
+
+    const clearedSessionCookie = clearedCookies.find((item) =>
+      item.startsWith(`${PRODUCTION_SESSION_COOKIE}=`),
+    );
+
+    const clearedCsrfCookie = clearedCookies.find((item) =>
+      item.startsWith(`${PRODUCTION_CSRF_COOKIE}=`),
+    );
+
+    assert.ok(clearedSessionCookie);
+    assert.ok(clearedCsrfCookie);
+
+    for (const header of [clearedSessionCookie, clearedCsrfCookie]) {
+      assert.match(header, /;\s*Secure(?:;|$)/i);
+      assert.match(header, /Path=\//i);
+      assert.match(header, /SameSite=Lax/i);
+      assert.doesNotMatch(header, /Domain=/i);
+    }
+
+    console.log("[PASS] Production uses the __Host- cookie names.");
+    console.log("[PASS] Production cookies include Secure and Path=/ without Domain.");
+    console.log("[PASS] Production session and CSRF cookie attributes are correct.");
+    console.log("[PASS] Logout clears both production cookies securely.");
+  } finally {
+    await app.close();
+  }
+};
+
 const runRateLimitChecks = async (): Promise<void> => {
   const { app } = await createTestContext();
 
@@ -477,6 +656,7 @@ const run = async (): Promise<void> => {
   user.passwordHash = await new Argon2PasswordHasher().hash(TEST_PASSWORD);
 
   await runHttpFlowChecks();
+  await runProductionCookieChecks();
   await runRateLimitChecks();
 
   console.log("===== ALL AUTH HTTP CHECKS PASSED =====");

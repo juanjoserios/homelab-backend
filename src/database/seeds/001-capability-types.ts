@@ -17,6 +17,34 @@ const capabilityTypeSeed = [
     isControllable: false,
   },
   {
+    code: "TEMPERATURE_VALID",
+    name: "Validez de la medición de temperatura",
+    dataType: "BOOLEAN",
+    unit: null,
+    isControllable: false,
+  },
+  {
+    code: "HUMIDITY_VALID",
+    name: "Validez de la medición de humedad",
+    dataType: "BOOLEAN",
+    unit: null,
+    isControllable: false,
+  },
+  {
+    code: "SENSOR_COMMUNICATION_AVAILABLE",
+    name: "Disponibilidad de comunicación con el sensor",
+    dataType: "BOOLEAN",
+    unit: null,
+    isControllable: false,
+  },
+  {
+    code: "ACTUATOR_FAULT",
+    name: "Falla enclavada del actuador",
+    dataType: "BOOLEAN",
+    unit: null,
+    isControllable: false,
+  },
+  {
     code: "TARGET_TEMPERATURE",
     name: "Temperatura objetivo",
     dataType: "NUMBER",
@@ -43,6 +71,13 @@ const capabilityTypeSeed = [
     dataType: "BOOLEAN",
     unit: null,
     isControllable: false,
+  },
+  {
+    code: "RELAY_CONTROL",
+    name: "Control manual del relé",
+    dataType: "BOOLEAN",
+    unit: null,
+    isControllable: true,
   },
   {
     code: "MOTION_DETECTED",

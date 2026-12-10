@@ -19,18 +19,32 @@ implementar un adaptador equivalente para las pruebas de integración.
 
 | Capacidad | Estado |
 |---|---|
-| Recepción de telemetría de dispositivos | Implementado |
-| Protocolo de payload de telemetría v1 | Implementado |
-| Protocolo de payload de telemetría v2 | Implementado |
+| Recepción y persistencia de telemetría | Implementado |
+| Protocolos de telemetría v1 y v2 | Implementado |
 | Suscripción QoS 1 para telemetría | Implementado |
 | Idempotencia de telemetría v2 | Implementado |
 | Generador de topics para comandos | Implementado |
 | Esquema de comandos de dispositivos v1 | Implementado |
-| Ejecución y distribución de comandos | No implementado en el backend |
-| Mensajes de disponibilidad | No implementado |
-| Mensajes de estado reportado por el controlador | No implementado |
-| Procesamiento de resultados de comandos | No implementado |
-| Integración del ciclo de vida de comandos | No implementado |
+| Bridge MQTT de comandos CTRL-HL01 | Implementado |
+| Comunicación JSONL entre TypeScript y el núcleo C | Implementado |
+| Publicación MQTT de resultados QoS 1 | Implementado |
+| API HTTP autenticada y autorizada para comandos | Implementado |
+| Persistencia de `commands` y `command_events` | Implementado |
+| Procesamiento persistente de resultados del dispositivo | Implementado |
+| Restauración energética desde PostgreSQL | Implementado |
+| Restauración de setpoint y modo desde valores reportados | Implementado |
+| Validación del primer snapshot de inicialización | Implementado |
+| Deduplicación local de comandos pendientes y completados | Implementado en memoria |
+| Límite de comandos pendientes y timeout | Implementado |
+| Reconciliación de comandos con resultado incierto tras reinicios | Pendiente |
+| Mensajes de disponibilidad y Last Will | Pendiente |
+| Canal independiente de estado reportado | Pendiente |
+
+La API HTTP de comandos valida autorización, solicita órdenes mediante
+el servicio de aplicación y persiste su ciclo de vida. El bridge
+transporta las órdenes por MQTT, recibe la respuesta del controlador
+y publica el resultado. El consumidor del backend procesa el resultado
+y actualiza el estado persistido correspondiente.
 
 El namespace de topics MQTT utiliza actualmente `homelab/v1`, mientras
 que los payloads de telemetría admiten las versiones de protocolo 1 y 2.
@@ -76,32 +90,32 @@ cambiado de estado.
 
 ## 3. Jerarquía de topics
 
-La raíz actual de los topics es:
+La raíz actual es:
 
     homelab/v1/devices/{deviceId}
 
-El backend define los siguientes canales para cada dispositivo:
+Los canales implementados son:
 
     homelab/v1/devices/{deviceId}/telemetry
     homelab/v1/devices/{deviceId}/commands
+    homelab/v1/devices/{deviceId}/command-results
 
 `deviceId` debe ser un UUID válido.
 
-Actualmente, el backend se suscribe al canal de telemetría.
+Responsabilidades:
 
-El generador del topic de comandos y el esquema de payload de comandos
-están implementados, pero todavía no se implementaron la distribución
-de comandos ni el procesamiento de sus resultados.
+- `telemetry`: recepción y procesamiento de mediciones.
+- `commands`: recepción de órdenes por el bridge CTRL-HL01.
+- `command-results`: publicación de resultados producidos por el núcleo C o por el bridge.
 
-Los siguientes topics pertenecen al protocolo previsto para el sistema
-completo y todavía no están implementados en el backend:
+El bridge se suscribe a `commands` después de confirmar la restauración energética. Publica resultados en `command-results` con QoS 1.
+
+Los siguientes canales todavía no están implementados:
 
     homelab/v1/devices/{deviceId}/availability
     homelab/v1/devices/{deviceId}/state
-    homelab/v1/devices/{deviceId}/command-results
 
-No debe asumirse que estos canales son publicados o consumidos
-actualmente por el backend.
+Los resultados MQTT se integran con el ciclo de vida persistido de comandos del backend. El consumidor procesa las respuestas del dispositivo y registra las transiciones correspondientes en `commands` y `command_events`.
 
 ## 4. Mensajes de telemetría
 
@@ -278,11 +292,11 @@ ejecución física por parte del controlador.
 
 ## 6. Mensajes de comandos
 
-El backend define actualmente el siguiente topic para comandos:
+El bridge CTRL-HL01 recibe comandos desde:
 
     homelab/v1/devices/{deviceId}/commands
 
-El esquema de comandos admite actualmente la versión 1 del protocolo:
+El esquema de comandos admite la versión 1:
 
 | Campo | Tipo | Obligatorio |
 |---|---|---|
@@ -291,29 +305,150 @@ El esquema de comandos admite actualmente la versión 1 del protocolo:
 | commandType | string | Sí |
 | value | Valor JSON | Sí |
 
-`commandType` se normaliza eliminando espacios al principio y al final,
-y debe contener entre 1 y 80 caracteres.
+`commandType` se normaliza eliminando espacios al principio y al final, y debe contener entre 1 y 80 caracteres.
 
-Ejemplo de un payload aceptado por el esquema actual:
+Ejemplo:
 
     {
       "protocolVersion": 1,
       "commandId": "00000000-0000-4000-8000-000000000003",
-      "commandType": "SET_MODE",
-      "value": "AUTO"
+      "commandType": "SET_TARGET_TEMPERATURE",
+      "value": 25
     }
 
-El esquema actual no define una lista enumerada de tipos de comandos.
+El esquema es estricto y rechaza propiedades inesperadas.
 
-Valida `commandType` como una cadena no vacía que respeta el límite
-de longitud configurado.
+### 6.1 Comandos soportados
 
-El esquema actual de comandos no incluye `deviceId`, `deviceKey`,
-`issuedAt`, `expiresAt` ni un resultado de ejecución.
+| commandType | Tipo de value | Capacidad reportada |
+|---|---|---|
+| SET_TARGET_TEMPERATURE | number | TARGET_TEMPERATURE |
+| SET_THERMOSTAT_MODE | AUTO o MANUAL | THERMOSTAT_MODE |
+| SET_RELAY | boolean | RELAY_OUTPUT |
 
-El backend todavía no implementa la distribución de comandos,
-su vencimiento, la confirmación de ejecución por parte del controlador
-ni el procesamiento de resultados de comandos.
+Para `SET_RELAY`, el resultado informa la capacidad `RELAY_OUTPUT`, correspondiente al estado reportado del relé.
+
+El núcleo C conserva las reglas de control y seguridad. Rechaza la activación del relé cuando el modo no permite su control manual y aplica las protecciones asociadas al sensor.
+
+Los tipos desconocidos se traducen a una solicitud `UNSUPPORTED_COMMAND` para el núcleo C, sin modificar el estado del simulador.
+
+### 6.2 Validación y admisión de comandos
+
+Antes de enviar un comando al núcleo C, el bridge:
+
+1. Comprueba que el mensaje provenga del topic exacto del dispositivo.
+2. Rechaza payloads vacíos o mayores de 8192 bytes.
+3. Analiza el JSON.
+4. Valida el contrato mediante Zod.
+5. Comprueba si el `commandId` ya está pendiente o fue completado.
+6. Rechaza nuevos comandos cuando existen 64 comandos pendientes.
+7. Registra el comando como pendiente y configura su timeout.
+8. Envía la orden al proceso C mediante JSONL.
+
+Los duplicados pendientes y los duplicados completados se ignoran.
+
+El bridge mantiene en memoria hasta 1000 identificadores completados.
+
+El límite de comandos pendientes simultáneos es 64. Cuando se alcanza, se publica `DEVICE_BUSY`.
+
+El timeout de respuesta del núcleo C es de 15000 ms. Cuando expira, el bridge retira el comando de pendientes y publica `COMMAND_TIMEOUT`.
+
+La deduplicación es local y volátil. Se pierde al reiniciar el bridge y no sustituye la idempotencia persistente del backend.
+
+### 6.3 Comunicación JSONL con el núcleo C
+
+El bridge escribe los comandos en la entrada estándar del simulador nativo:
+
+    command <commandId> <commandType> <value>
+
+Ejemplos:
+
+    command 00000000-0000-4000-8000-000000000003 SET_TARGET_TEMPERATURE 25
+    command 00000000-0000-4000-8000-000000000004 SET_THERMOSTAT_MODE MANUAL
+    command 00000000-0000-4000-8000-000000000005 SET_RELAY true
+
+El núcleo C emite eventos JSONL `command-result`, correlacionados mediante `commandId`, y continúa emitiendo instantáneas del simulador.
+
+El bridge valida el resultado, verifica la correlación y comprueba que la capacidad coincida con la esperada.
+
+Los resultados tardíos o sin un comando pendiente se ignoran.
+
+### 6.4 Resultados de comandos
+
+Los resultados se publican en:
+
+    homelab/v1/devices/{deviceId}/command-results
+
+El contrato v1 contiene:
+
+| Campo | Tipo | Obligatorio |
+|---|---|---|
+| protocolVersion | Entero, valor 1 | Sí |
+| commandId | UUID | Sí |
+| deviceId | UUID | Sí |
+| status | ACKNOWLEDGED o FAILED | Sí |
+| capabilityCode | string o null | Sí |
+| reportedValue | Valor JSON | Sí |
+| errorCode | string o null | Sí |
+| completedAt | Fecha y hora con offset | Sí |
+
+Ejemplo exitoso:
+
+    {
+      "protocolVersion": 1,
+      "commandId": "00000000-0000-4000-8000-000000000003",
+      "deviceId": "00000000-0000-4000-8000-000000000001",
+      "status": "ACKNOWLEDGED",
+      "capabilityCode": "TARGET_TEMPERATURE",
+      "reportedValue": 25,
+      "errorCode": null,
+      "completedAt": "2026-12-06T19:32:51.203Z"
+    }
+
+Ejemplo rechazado:
+
+    {
+      "protocolVersion": 1,
+      "commandId": "00000000-0000-4000-8000-000000000004",
+      "deviceId": "00000000-0000-4000-8000-000000000001",
+      "status": "FAILED",
+      "capabilityCode": "RELAY_OUTPUT",
+      "reportedValue": false,
+      "errorCode": "MODE_REQUIRED",
+      "completedAt": "2026-12-06T19:38:02.357Z"
+    }
+
+Reglas:
+
+- `ACKNOWLEDGED` requiere `errorCode: null`.
+- `FAILED` requiere un código de error.
+- El resultado conserva el `commandId` y `deviceId` esperados.
+- La publicación utiliza QoS 1 y `retain: false`.
+
+El PUBACK confirma la recepción MQTT por parte del broker. No sustituye la confirmación de ejecución producida por el núcleo C.
+
+### 6.5 Códigos de error observados
+
+| Código | Significado |
+|---|---|
+| INVALID_VALUE | Valor rechazado por el núcleo C |
+| MODE_REQUIRED | Se requiere modo MANUAL |
+| SENSOR_INTERLOCK | Protección asociada al sensor |
+| UNSUPPORTED_COMMAND | Tipo de comando no soportado |
+| DEVICE_BUSY | Límite de comandos pendientes alcanzado |
+| COMMAND_TIMEOUT | El núcleo C no respondió dentro del plazo |
+| SIMULATOR_UNAVAILABLE | Proceso C no disponible |
+| RESULT_CAPABILITY_MISMATCH | Capacidad del resultado inesperada |
+
+### 6.6 Alcance de la implementación
+
+El bridge implementa la recepción, validación, distribución al simulador C y publicación MQTT de resultados.
+
+La API HTTP de comandos está integrada con autenticación y autorización del usuario. El backend persiste las solicitudes y sus eventos en `commands` y `command_events`. El consumidor de resultados MQTT procesa las respuestas del dispositivo y actualiza el ciclo de vida persistido. La reconciliación de comandos cuyo resultado queda incierto durante un reinicio continúa pendiente.
+
+El transporte MQTT de comandos está implementado. El ciclo de vida de negocio de los comandos en el backend sigue pendiente.
+
+La arquitectura, operación y pruebas del bridge se describen en [docs/ctrl-hl01-mqtt-bridge.md](ctrl-hl01-mqtt-bridge.md).
 
 ## 7. Comportamiento estricto de los esquemas
 
@@ -354,35 +489,105 @@ autenticado y cifrado.
 TLS no está configurado en el módulo actual de conexiones y continúa
 siendo un requisito para el despliegue.
 
-## 9. Integración prevista con CTRL-HL01
+## 9. Integración CTRL-HL01 y responsabilidades
 
-Las siguientes capacidades pertenecen al diseño general del sistema
-HomeLab, pero todavía no forman parte de la implementación MQTT actual
-del backend:
+La integración actual utiliza un bridge ejecutado como proceso independiente del servidor HTTP.
 
+El bridge conecta el dispositivo registrado con el broker MQTT y lanza el simulador nativo Linux CTRL-HL01, que utiliza Thermostat Core escrito en C.
+
+Flujo de comandos:
+
+    MQTT commands
+        |
+        v
+    Bridge TypeScript
+        |
+        | JSONL por stdin
+        v
+    CTRL-HL01 nativo en C
+        |
+        | command-result y snapshots JSONL por stdout
+        v
+    Bridge TypeScript
+        |
+        | MQTT QoS 1
+        v
+    MQTT command-results
+
+El flujo de telemetría continúa mediante el topic `telemetry` y el consumidor MQTT del backend.
+
+### Restauración energética y configuración del termostato
+
+El bridge recupera el estado de `ELECTRIC_ENERGY` desde PostgreSQL.
+
+El valor persistido se valida y se transmite al simulador mediante una
+orden JSONL de restauración.
+
+El bridge espera una instantánea que confirme el acumulado antes de
+habilitar la recepción de comandos y comenzar el reloj energético.
+
+La energía se integra utilizando tiempo monotónico. El simulador acumula
+consumo cuando su relé está activo.
+
+### Restauración de la configuración inicial
+
+Antes de crear el proceso C, el bridge recupera las capacidades
+`TARGET_TEMPERATURE` y `THERMOSTAT_MODE` desde PostgreSQL.
+
+La fuente de verdad para el arranque es el último `reported_value`
+confirmado, acompañado de `reported_at`. No se utiliza `desired_value`.
+
+El repositorio exige exactamente una capacidad activa de cada tipo,
+valida sus definiciones y comprueba la consistencia de los reportes.
+
+Si ambas capacidades todavía no tienen reportes, se utilizan los
+valores iniciales 24 °C y AUTO. Si existe un estado parcial,
+inconsistente o fuera de rango, el bridge rechaza el arranque.
+
+El bridge pasa el setpoint y el modo como argumentos al proceso C,
+por lo que la configuración está disponible antes del primer ciclo.
+
+El primer snapshot se valida contra los valores recuperados.
+El relé no se restaura desde la base de datos:
+
+- El controlador solicita OFF durante su inicialización.
+- En MANUAL, el relé permanece apagado y requiere una nueva orden.
+- En AUTO, el controlador evalúa el sensor y puede activar el relé
+  en el primer ciclo si la histéresis lo determina.
+
+La restauración de la energía se confirma mediante un snapshot
+posterior. La suscripción a comandos y la publicación de telemetría
+solo se habilitan después de confirmar la restauración energética.
+
+### Responsabilidades
+
+Thermostat Core conserva la responsabilidad de:
+
+- Validar sensores y configuración.
+- Gestionar los modos AUTO y MANUAL.
+- Aplicar histéresis.
+- Determinar el estado del termostato.
+- Aplicar interbloqueos y estados seguros.
+- Decidir si una operación sobre el relé es admisible.
+
+El bridge transporta comandos y resultados. No reemplaza las decisiones de control del núcleo.
+
+La integración probada utiliza el simulador nativo Linux. No representa una prueba del hardware STM32, del gateway ESP32 ni de la conmutación de un relé físico.
+
+### Capacidades todavía pendientes
+
+- Reconciliación de comandos cuyo resultado quedó incierto después
+  de reinicios o pérdida de comunicación.
 - Mensajes de disponibilidad y Last Will and Testament.
-- Instantáneas del estado reportado por el controlador.
-- Mensajes de resultados de comandos.
-- Transiciones del ciclo de vida de comandos y persistencia de eventos.
-- Vencimiento y cancelación de comandos.
-- Metadatos `bootId` y `sequence` para ordenar mensajes por arranque.
-- Campo `occurredAt` en el envelope originado por el dispositivo.
-- Mapeo completo de capacidades del estado del controlador.
+- Canal independiente para estado reportado.
+- Identificadores de arranque y secuencias para ordenar telemetría
+  entre reinicios.
+- Transporte MQTT cifrado mediante TLS para redes no confiables.
+- Validación integral sobre el hardware STM32, el gateway ESP32-S3
+  y los relés físicos.
 
-Thermostat Core sigue siendo responsable de:
+El backend y el gateway no deben sustituir el control local del
+dispositivo físico.
 
-- Validación de sensores.
-- Modos de funcionamiento AUTO y MANUAL.
-- Histéresis.
-- Estado seguro de las salidas.
-- Reporte de fallas.
-- Decisiones finales de activación de relés.
-
-El gateway ESP32 y el backend no deben activar de manera independiente
-el relé físico.
-
-Las fallas de comunicación no deben interrumpir el funcionamiento
-local del controlador.
-
-Estas capacidades previstas deberán implementarse y verificarse antes
-de considerarse partes activas del contrato MQTT.
+Consultar `docs/ctrl-hl01-mqtt-bridge.md` para la documentación
+operativa y la matriz de verificaciones.

@@ -15,6 +15,14 @@ import {
 import { homes } from "./homes.js";
 import { spaces } from "./spaces.js";
 
+export const DEVICE_TELEMETRY_SOURCES = [
+  "SIMULATED",
+  "PHYSICAL",
+] as const;
+
+export type DeviceTelemetrySource =
+  (typeof DEVICE_TELEMETRY_SOURCES)[number];
+
 export const devices = pgTable(
   "devices",
   {
@@ -35,6 +43,11 @@ export const devices = pgTable(
     firmwareVersion: varchar("firmware_version", { length: 50 }),
 
     protocolVersion: varchar("protocol_version", { length: 30 }),
+
+    telemetrySource: varchar("telemetry_source", { length: 20 })
+      .$type<DeviceTelemetrySource>()
+      .notNull()
+      .default("PHYSICAL"),
 
     status: varchar("status", { length: 20 })
       .notNull()
@@ -88,6 +101,11 @@ export const devices = pgTable(
     check(
       "devices_status_ck",
       sql`${table.status} IN ('ONLINE', 'OFFLINE', 'UNAVAILABLE')`,
+    ),
+
+    check(
+      "devices_telemetry_source_ck",
+      sql`${table.telemetrySource} IN ('SIMULATED', 'PHYSICAL')`,
     ),
   ],
 );

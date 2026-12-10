@@ -53,11 +53,19 @@ import {
 import {
   registerHomeReadRoutes,
 } from "./presentation/http/home-read-routes.js";
+
+import {
+  registerDeviceCommandHttpRoutes,
+} from "./presentation/http/device-command-routes.js";
 import { db, pool } from "./database/client.js";
 
 import {
   DeviceTelemetryIngestionService,
 } from "./application/devices/device-telemetry-ingestion-service.js";
+
+import {
+  DeviceCommandService,
+} from "./application/devices/device-command-service.js";
 
 import {
   PostgresDeviceTelemetryRepository,
@@ -66,6 +74,22 @@ import {
 import {
   DeviceTelemetryMqttConsumer,
 } from "./infrastructure/messaging/device-telemetry-mqtt-consumer.js";
+
+import {
+  PostgresDeviceCommandRepository,
+} from "./infrastructure/database/postgres-device-command-repository.js";
+
+import {
+  DeviceCommandMqttPublisher,
+} from "./infrastructure/messaging/device-command-mqtt-publisher.js";
+
+import {
+  DeviceCommandResultMqttConsumer,
+} from "./infrastructure/messaging/device-command-result-mqtt-consumer.js";
+
+import {
+  DeviceMqttMessageDispatcher,
+} from "./infrastructure/messaging/device-mqtt-message-dispatcher.js";
 
 import { createMqttConnections } from "./messaging/mqtt/connections.js";
 
@@ -95,6 +119,10 @@ const mqttConnections = createMqttConnections(app.log, {
   manualBackendConnect: true,
 });
 
+const mqttMessageDispatcher = new DeviceMqttMessageDispatcher(
+  mqttConnections.backend,
+);
+
 const telemetryIngestionService = new DeviceTelemetryIngestionService(
   new PostgresDeviceTelemetryRepository(db),
 );
@@ -104,6 +132,20 @@ const telemetryConsumer = new DeviceTelemetryMqttConsumer(
   telemetryIngestionService,
   app.log,
   true,
+  mqttMessageDispatcher,
+);
+
+const deviceCommandService = new DeviceCommandService(
+  new PostgresDeviceCommandRepository(db),
+  new DeviceCommandMqttPublisher(mqttConnections.backend),
+);
+
+const commandResultConsumer = new DeviceCommandResultMqttConsumer(
+  mqttConnections.backend,
+  deviceCommandService,
+  app.log,
+  false,
+  mqttMessageDispatcher,
 );
 
 const authenticationService = new AuthenticationService(
@@ -143,6 +185,16 @@ const homeReadService = new HomeReadService(
 registerHomeReadRoutes(app, {
   service: homeReadService,
   requireSession: authenticationGuards.requireSession,
+  requireViewHome:
+    authenticationGuards.requireHomePermission("VIEW_HOME"),
+});
+
+registerDeviceCommandHttpRoutes(app, {
+  service: deviceCommandService,
+  requireSession: authenticationGuards.requireSession,
+  requireSessionAndCsrf: authenticationGuards.requireSessionAndCsrf,
+  requireControlDevices:
+    authenticationGuards.requireHomePermission("CONTROL_DEVICES"),
   requireViewHome:
     authenticationGuards.requireHomePermission("VIEW_HOME"),
 });
@@ -194,12 +246,14 @@ app.get("/health/ready", async (_request, reply) => {
   const mqttStatus = mqttConnections.getStatus();
 
   const telemetrySubscribed = telemetryConsumer.isSubscribed();
+  const commandResultsSubscribed = commandResultConsumer.isSubscribed();
 
   const ready =
     databaseConnected &&
     mqttStatus.backendConnected &&
     mqttStatus.provisionerConnected &&
-    telemetrySubscribed;
+    telemetrySubscribed &&
+    commandResultsSubscribed;
 
   return reply.code(ready ? 200 : 503).send({
     status: ready ? "ok" : "error",
@@ -217,6 +271,10 @@ app.get("/health/ready", async (_request, reply) => {
     deviceTelemetry: telemetrySubscribed
       ? "subscribed"
       : "unavailable",
+
+    deviceCommandResults: commandResultsSubscribed
+      ? "subscribed"
+      : "unavailable",
   });
 });
 
@@ -224,6 +282,7 @@ app.addHook("onClose", async () => {
   await reconciliationRunner.stop();
   await mqttConnections.close();
   await telemetryConsumer.stop();
+  await commandResultConsumer.stop();
   await pool.end();
 });
 
@@ -260,6 +319,10 @@ try {
   await telemetryConsumer.start();
 
   app.log.info("Device telemetry consumer started");
+
+  await commandResultConsumer.start();
+
+  app.log.info("Device command result consumer started");
 
   if (env.RECONCILIATION_ENABLED) {
     reconciliationRunner.start();
